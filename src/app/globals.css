@@ -1,0 +1,147 @@
+@import 'tailwindcss';
+
+/* ============================================================================
+   Design tokens
+   ----------------------------------------------------------------------------
+   One coherent system for both surfaces. The storefront and the admin share the
+   same typography, radii, borders and colour language; they differ in density and
+   in what they put first, not in how they look.
+
+   Tailwind's built-in palette is used directly (slate for structure, amber for
+   the brand accent, emerald/rose for meaning). Only the handful of values that
+   are genuinely ours are declared here, so there is one place to change the brand.
+   ========================================================================= */
+
+@theme {
+  /* The interface is Arabic, so the Arabic face is what actually renders; Inter sits
+     first only to carry Latin script (product codes, currency symbols) and has no
+     Arabic glyphs, so Arabic text falls through to it with no per-element override. */
+  --font-sans:
+    var(--font-inter), var(--font-arabic), ui-sans-serif, system-ui, -apple-system,
+    'Segoe UI', Roboto, sans-serif;
+
+  /* Brand accent: a warm copper, the colour of the trade this shop serves. */
+  --color-brand-50: #fffbeb;
+  --color-brand-100: #fef3c7;
+  --color-brand-200: #fde68a;
+  --color-brand-500: #f59e0b;
+  --color-brand-600: #d97706;
+  --color-brand-700: #b45309;
+  --color-brand-800: #92400e;
+
+  /* WhatsApp green, defined once so the CTA is the same everywhere. */
+  --color-whatsapp: #25d366;
+  --color-whatsapp-dark: #1da851;
+
+  /* Semantic surface names, so "canvas" and "surface" never drift apart. */
+  --color-canvas: #f8fafc;
+  --color-surface: #ffffff;
+
+  --radius-card: 0.875rem;
+  --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.04), 0 1px 3px 0 rgb(15 23 42 / 0.06);
+  --shadow-raised: 0 4px 6px -1px rgb(15 23 42 / 0.07), 0 2px 4px -2px rgb(15 23 42 / 0.05);
+  --shadow-overlay: 0 20px 25px -5px rgb(15 23 42 / 0.12), 0 8px 10px -6px rgb(15 23 42 / 0.08);
+
+  /* Tabular figures for every money column: digits that line up are readable. */
+  --font-feature-money: 'tnum' 1, 'cv01' 1;
+}
+
+/* ============================================================================
+   Base
+   ========================================================================= */
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-slate-900);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    /* Prevents the horizontal jitter that a wide table or a long slug can cause on
+       a phone. Individual wide regions scroll inside their own container. */
+    overflow-x: hidden;
+  }
+
+  /* A single, visible focus treatment for keyboard users everywhere. */
+  :focus-visible {
+    outline: 2px solid var(--color-brand-600);
+    outline-offset: 2px;
+  }
+
+  /* Headings should not inherit the browser's default bolding rhythm; the type
+     scale in the components decides weight and size together. */
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+}
+
+/* ============================================================================
+   Small, reused utilities
+   ========================================================================= */
+
+@layer utilities {
+  /* Arabic is a joined script: letter-spacing pulls apart letters that must stay
+     connected, so it reads as broken rather than as tracking. Rather than auditing
+     every `tracking-*` class, the utilities are neutralised once, here. */
+  .tracking-tighter,
+  .tracking-tight,
+  .tracking-normal,
+  .tracking-wide,
+  .tracking-wider,
+  .tracking-widest {
+    letter-spacing: normal;
+  }
+
+  /* Money, quantities and dates: aligned columns instead of ragged digits. */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
+  }
+
+  /* Hides a scrollbar on the mobile filter rails without disabling scrolling. */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* ============================================================================
+   Print: a report or an invoice should be usable on paper
+   ========================================================================= */
+
+@media print {
+  .print-hidden {
+    display: none !important;
+  }
+
+  body {
+    background: white;
+  }
+}
+
+/* Respect a user who has asked the operating system for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
