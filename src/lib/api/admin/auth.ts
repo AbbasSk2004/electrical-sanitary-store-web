@@ -1,4 +1,3 @@
-import { AUTH_API_URL } from '@/lib/env';
 import type { AdminProfile } from '@/types/api';
 
 import { request } from '../api';
@@ -11,10 +10,10 @@ import { request } from '../api';
  * that is what lets the browser *store* the session the response sets (see
  * `request` in `../api`).
  *
- * All auth endpoints use `AUTH_API_URL` (same-origin in production) so that the
- * Next.js proxy at `/api/admin/auth/*` can intercept the request and forward it
- * to Cloud Run server-to-server. This makes the session cookie first-party for
- * the frontend origin, which is what Safari/iOS requires.
+ * All auth endpoints use `/api/admin/*` paths, which the centralized API layer
+ * auto-routes through the same-origin Next.js proxy (AUTH_API_URL) in production.
+ * This makes the session cookie first-party for the frontend origin, which is
+ * what Safari/iOS requires.
  */
 export const authApi = {
   async login(credentials: { username: string; password: string }): Promise<AdminProfile> {
@@ -22,7 +21,6 @@ export const authApi = {
       method: 'POST',
       body: credentials,
       authenticated: false,
-      baseUrl: AUTH_API_URL,
     });
   },
 
@@ -30,15 +28,11 @@ export const authApi = {
     return request<{ signedOut: boolean }>('/api/admin/auth/logout', {
       method: 'POST',
       authenticated: true,
-      baseUrl: AUTH_API_URL,
     });
   },
 
   async me(): Promise<AdminProfile> {
-    return request<AdminProfile>('/api/admin/auth/me', {
-      authenticated: true,
-      baseUrl: AUTH_API_URL,
-    });
+    return request<AdminProfile>('/api/admin/auth/me', { authenticated: true });
   },
 
   /**
@@ -58,7 +52,6 @@ export const authApi = {
       method: 'PATCH',
       body,
       authenticated: true,
-      baseUrl: AUTH_API_URL,
     });
   },
 };

@@ -14,29 +14,24 @@ import { NextRequest, NextResponse } from 'next/server';
  * the shell immediately calls `/me`, gets 401, and the guard sends them back to
  * `/admin/login` — cycling forever.
  *
- * This proxy turns every `POST /api/admin/auth/login` into a server-to-server call
- * so the Set-Cookie lands on `skaiki-store.vercel.app` (same origin, no ITP
- * restriction). After login the session cookie is first-party and survives across
- * all browsers. The `me` / `profile` / `logout` reads and writes also pass through
- * the proxy so the browser's `admin_session` cookie is forwarded to Cloud Run on
- * every authenticated request, and the browser stores any fresh cookies on the
- * frontend origin.
- *
- * The proxy only touches auth endpoints. All other `/api/*` traffic (public
- * products, categories, settings) goes straight through to the backend without
- * touching the proxy, preserving original behavior.
+  * This proxy turns every `/api/admin/*` browser request into a server-to-server call
+  * so the Set-Cookie lands on `skaiki-store.vercel.app` (same origin, no ITP
+  * restriction). After login the session cookie is first-party and survives across
+  * all browsers. Reads, writes, and uploads also pass through
+  * the proxy so the browser's `admin_session` cookie is forwarded to Cloud Run on
+  * every authenticated request, and the browser stores any fresh cookies on the
+  * frontend origin.
+  *
+  * The proxy only touches `/api/admin/*`. All other traffic (public
+  * products, categories, settings) goes straight to the backend without
+  * touching the proxy, preserving original behavior.
  */
 
 const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL;
 
-/** Only the auth sub-routes need the proxy — everything else passes through. */
+/** All protected admin routes go through the proxy — everything else passes through. */
 function matches(path: string): boolean {
-  return (
-    path.startsWith('/api/admin/auth/login') ||
-    path.startsWith('/api/admin/auth/me') ||
-    path.startsWith('/api/admin/auth/logout') ||
-    path.startsWith('/api/admin/auth/profile')
-  );
+  return path === '/api/admin' || path.startsWith('/api/admin/');
 }
 
 export async function proxy(request: NextRequest) {
@@ -64,24 +59,19 @@ export async function proxy(request: NextRequest) {
   //   - Cookie header carries the browser's admin_session + admin_csrf tokens.
   const upstreamHeaders = new Headers(request.headers);
   upstreamHeaders.delete('Host');
+  // Let the upstream runtime determine framing for streamed bodies. Keeping a
+  // stale Content-Length from the edge request while forwarding a stream can
+  // mismatch multipart payloads, so drop it and let fetch set framing.
+  upstreamHeaders.delete('Content-Length');
 
-  // Read the request body once so we can forward it to the upstream.
-  // We read as text (not stream) because the Edge runtime's `fetch` accepts a
-  // string body reliably, and auth payloads are small (username + password or a
-  // profile update). A stream would risk double-consumption if the response body
-  // were also read later; text avoids that entirely.
-  let body: string | undefined;
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    body = await request.text();
-  }
-
-  // Include Content-Length so the upstream knows the body size.
-  // Use TextEncoder in the Edge runtime (Buffer is not available there).
-  if (body !== undefined) {
-    const byteLength = new TextEncoder().encode(body).length;
-    upstreamHeaders.set('Content-Length', String(byteLength));
-    upstreamHeaders.set('Content-Type', 'application/json');
-  }
+  // Forward the request body as an opaque stream so both JSON and
+  // multipart/form-data (including binary files and boundaries) survive intact.
+  // Never call request.text() here: decoding multipart to text corrupts binary
+  // and the Content-Type boundary must be preserved byte-for-byte.
+  // The browser-generated Content-Type (with boundary) is preserved as-is via
+  // upstreamHeaders; do NOT overwrite it with application/json.
+  const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+  const body = hasBody ? request.body : undefined;
 
   const fetchOptions: RequestInit = {
     method: request.method,
@@ -89,11 +79,17 @@ export async function proxy(request: NextRequest) {
     body,
     // Server-to-server — no credentials mode restriction applies.
     credentials: 'omit',
+    // Required by Node/undici fetch when body is a ReadableStream.
+    ...(body ? { duplex: 'half' as const } : {}),
   };
 
   return fetch(upstreamUrl, fetchOptions).then(async (upstreamResp) => {
     const status = upstreamResp.status;
     const respHeaders = new Headers(upstreamResp.headers);
+    // Remove any combined Set-Cookie that Headers construction may have merged,
+    // then re-append each cookie individually so admin_session and admin_csrf
+    // stay separate headers.
+    respHeaders.delete('Set-Cookie');
 
     // Forward Content-Type so the browser knows how to parse the response body.
     respHeaders.set('Content-Type', upstreamResp.headers.get('Content-Type') ?? 'application/json');
@@ -122,13 +118,16 @@ export async function proxy(request: NextRequest) {
 }
 
 /**
- * Match only the auth routes so the proxy does not run on every request.
+ * Match all protected admin API routes.
+ *
+ * Every browser request to `/api/admin/*` goes through this proxy so that the
+ * backend's Set-Cookie headers land on `skaiki-store.vercel.app` (first-party)
+ * instead of `store-backend-*.run.app` (cross-site). Safari's ITP blocks the
+ * latter; the former works in every browser.
+ *
+ * Public routes (`/api/public/*`) are deliberately excluded — they need no
+ * session cookie and routing them through the proxy would be unnecessary overhead.
  */
 export const config = {
-  matcher: [
-    '/api/admin/auth/login',
-    '/api/admin/auth/me',
-    '/api/admin/auth/logout',
-    '/api/admin/auth/profile',
-  ],
+  matcher: ['/api/admin/:path*'],
 };

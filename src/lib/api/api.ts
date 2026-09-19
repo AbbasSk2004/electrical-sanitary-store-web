@@ -1,4 +1,4 @@
-import { API_URL, CSRF_COOKIE_NAME } from '../env';
+import { API_URL, AUTH_API_URL, CSRF_COOKIE_NAME } from '../env';
 import type { ApiFailure, ApiSuccess, Paginated, PaginationMeta } from '@/types/api';
 
 export type { ApiFailure, ApiSuccess, Paginated, PaginationMeta };
@@ -81,13 +81,6 @@ interface RequestOptions {
   signal?: AbortSignal;
   /** Server Components only: pass the caller's cookie header through. */
   cookieHeader?: string;
-  /**
-   * Base URL to prepend to the path. Defaults to `API_URL` (the public API).
-   * Pass `AUTH_API_URL` (empty string in production) for auth endpoints so that
-   * the Next.js proxy at `/api/admin/auth/*` can intercept and forward the
-   * request to Cloud Run, making session cookies first-party for Safari.
-   */
-  baseUrl?: string;
 }
 
 /**
@@ -165,6 +158,26 @@ export function pathSegment(value: string): string {
 }
 
 /**
+ * Where a request must be sent.
+ *
+ * One rule, defined once and used by every transport, so `request` and
+ * `requestMultipart` cannot drift apart:
+ *
+ *   • Server (a `cookieHeader` is present) — Cloud Run directly, with the
+ *     incoming cookie forwarded explicitly. The server must never call the
+ *     same-origin proxy: that would send Vercel back into itself.
+ *   • Browser admin (`/api/admin/*`) — the same-origin proxy, so `Set-Cookie`
+ *     lands on the frontend origin (first-party) and Safari keeps the session.
+ *   • Everything else (public) — Cloud Run directly, bypassing the proxy.
+ */
+function resolveBaseUrl(path: string, cookieHeader?: string): string {
+  if (cookieHeader) {
+    return API_URL;
+  }
+  return path.startsWith('/api/admin') ? AUTH_API_URL : API_URL;
+}
+
+/**
  * Perform a request and return the unwrapped payload.
  *
  * Throws `ApiError` for any non-2xx response. A network failure is deliberately
@@ -173,7 +186,8 @@ export function pathSegment(value: string): string {
  * things about each.
  */
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, authenticated = false, next, signal, cookieHeader, baseUrl } = options;
+  const { method = 'GET', body, authenticated = false, next, signal, cookieHeader } = options;
+  const baseUrl = resolveBaseUrl(path, cookieHeader);
 
   const headers: Record<string, string> = { Accept: 'application/json' };
 
@@ -195,7 +209,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     headers['Cookie'] = cookieHeader;
   }
 
-  const response = await fetch(`${baseUrl ?? API_URL}${path}`, {
+  const response = await fetch(`${baseUrl}${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -261,18 +275,23 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 export async function requestMultipart<T>(
   path: string,
   form: FormData,
-  options: { authenticated?: boolean } = {},
+  options: { authenticated?: boolean; cookieHeader?: string } = {},
 ): Promise<T> {
-  const { authenticated = true } = options;
+  const { authenticated = true, cookieHeader } = options;
+  const baseUrl = resolveBaseUrl(path, cookieHeader);
 
   const headers: Record<string, string> = { Accept: 'application/json' };
+
+  if (cookieHeader) {
+    headers['Cookie'] = cookieHeader;
+  }
 
   const csrfToken = authenticated ? readCsrfToken() : undefined;
   if (csrfToken) {
     headers['X-CSRF-Token'] = csrfToken;
   }
 
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetch(`${baseUrl}${path}`, {
     method: 'POST',
     headers,
     body: form,

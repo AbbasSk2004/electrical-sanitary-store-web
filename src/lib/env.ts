@@ -41,7 +41,7 @@ function requirePublic(name: 'NEXT_PUBLIC_API_URL' | 'NEXT_PUBLIC_SITE_URL', val
  * Auth API base URL.
  *
  * Must be a same-origin relative path (empty string) so that the Next.js proxy
- * at `/api/admin/auth/*` can intercept the request and forward it to the backend.
+ * at `/api/admin/*` can intercept the request and forward it to the backend.
  * The session cookie then lands on the frontend origin (first-party) instead of
  * the cross-site backend origin, which is what Safari/iOS requires.
  *
