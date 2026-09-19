@@ -47,9 +47,13 @@ export default function AdminLoginPage() {
     try {
       await adminApi.auth.login({ username, password });
       toast.success('تم تسجيل الدخول');
-      // `refresh` so the admin shell re-reads the session it just gained.
+      // Navigate directly to /admin. The AdminShell's useSession() hook calls
+      // GET /api/admin/auth/me on mount, which validates the session cookie the
+      // browser just stored and gates the shell behind it. No extra refresh is
+      // needed: a second round-trip only races against the navigation on some
+      // browsers (notably Safari/iOS) where document.reload() can abort the
+      // client-side route transition before the session has been verified.
       router.replace('/admin');
-      router.refresh();
     } catch (caught) {
       const message =
         caught instanceof ApiError
