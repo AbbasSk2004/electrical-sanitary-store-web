@@ -81,6 +81,13 @@ interface RequestOptions {
   signal?: AbortSignal;
   /** Server Components only: pass the caller's cookie header through. */
   cookieHeader?: string;
+  /**
+   * Base URL to prepend to the path. Defaults to `API_URL` (the public API).
+   * Pass `AUTH_API_URL` (empty string in production) for auth endpoints so that
+   * the Next.js proxy at `/api/admin/auth/*` can intercept and forward the
+   * request to Cloud Run, making session cookies first-party for Safari.
+   */
+  baseUrl?: string;
 }
 
 /**
@@ -166,7 +173,7 @@ export function pathSegment(value: string): string {
  * things about each.
  */
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, authenticated = false, next, signal, cookieHeader } = options;
+  const { method = 'GET', body, authenticated = false, next, signal, cookieHeader, baseUrl } = options;
 
   const headers: Record<string, string> = { Accept: 'application/json' };
 
@@ -188,7 +195,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     headers['Cookie'] = cookieHeader;
   }
 
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetch(`${baseUrl ?? API_URL}${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
