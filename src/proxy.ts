@@ -48,10 +48,12 @@ export async function proxy(request: NextRequest) {
     return undefined;
   }
 
-  // Strip the `/api` prefix so the upstream path is `/api/admin/auth/...` as NestJS expects.
-  // BACKEND already includes the scheme+host (e.g. `https://store-backend-*.run.app`).
-  const upstreamPath = pathname.replace(/^\/api/, '');
-  const upstreamUrl = BACKEND + upstreamPath;
+  // Forward the original pathname and query string unchanged.
+  // The browser request is `https://skaiki-store.vercel.app/api/admin/auth/login`
+  // and the backend expects exactly `/api/admin/auth/login` — no stripping, no
+  // duplication. We swap only the origin (scheme + host) while preserving
+  // pathname and search intact.
+  const upstreamUrl = new URL(pathname + url.search, BACKEND);
 
   // Build upstream headers from the browser request.
   //   - Origin is forwarded as-is from the browser so the backend's CsrfGuard sees
