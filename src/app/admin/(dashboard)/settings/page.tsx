@@ -15,6 +15,8 @@ import { Field, FieldGroup } from '@/components/ui/field';
 import { Input, Textarea } from '@/components/ui/input';
 import { adminApi } from '@/lib/api/admin';
 import { ApiError } from '@/lib/api/api';
+import { uploadAndAttach } from '@/lib/image-staging';
+import { useObjectUrl } from '@/lib/use-object-url';
 import type { AdminStoreSettings } from '@/types/api';
 
 /**
@@ -81,23 +83,23 @@ export default function SettingsPage() {
       key={settingsQuery.dataUpdatedAt}
       initial={settingsQuery.data}
       onSaved={(saved) => {
+        // The response *is* the new state, so it goes straight into the cache. A
+        // follow-up refetch would only re-download what we were just handed.
         queryClient.setQueryData(['admin', 'settings'], saved);
-        void queryClient.invalidateQueries({ queryKey: ['admin', 'settings'] });
       }}
     />
   );
 }
 
-function SettingsForm({
-  initial,
-  onSaved,
-}: {
-  initial: AdminStoreSettings;
-  onSaved: (saved: AdminStoreSettings) => void;
-}) {
-  const { currencySymbol } = useSettings();
-
-  const [values, setValues] = React.useState({
+/**
+ * The settings this page edits, flattened to the strings the inputs hold.
+ *
+ * Built once from the server's response so the diff below compares like with like:
+ * the form's state and its baseline are the same shape, and `defaultMinimumStock`
+ * is a digit string on both sides.
+ */
+function baselineFrom(initial: AdminStoreSettings) {
+  return {
     storeName: initial.storeName,
     tagline: initial.tagline,
     description: initial.description,
@@ -114,7 +116,76 @@ function SettingsForm({
     socialFacebook: initial.social.facebook,
     socialInstagram: initial.social.instagram,
     defaultMinimumStock: String(initial.defaultMinimumStock),
-  });
+  };
+}
+
+type SettingsValues = ReturnType<typeof baselineFrom>;
+
+/** Settings stored as written. An empty string here means "clear", not "absent". */
+const TEXT_FIELDS = [
+  'storeName',
+  'tagline',
+  'description',
+  'whatsappNumber',
+  'phone',
+  'email',
+  'address',
+  'openingHours',
+  'currencyCode',
+  'currencySymbol',
+  'socialFacebook',
+  'socialInstagram',
+] as const satisfies ReadonlyArray<keyof SettingsValues>;
+
+/**
+ * What changed, in the shape the API accepts.
+ *
+ * Only differences are included. The form used to send all fifteen fields on every
+ * save, which made the server write all fifteen rows — the write amplification that
+ * timed out the endpoint. A field whose value is identical is not a change, and an
+ * empty string is a value like any other (it clears the setting), so this compares
+ * values rather than testing them for truthiness.
+ */
+function buildSettingsPayload(
+  values: SettingsValues,
+  baseline: SettingsValues,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+
+  for (const field of TEXT_FIELDS) {
+    if (values[field] !== baseline[field]) {
+      payload[field] = values[field];
+    }
+  }
+
+  if (values.defaultMinimumStock !== baseline.defaultMinimumStock) {
+    payload.defaultMinimumStock = Number(values.defaultMinimumStock) || 0;
+  }
+
+  // The logo is a pair. A hand-typed URL is hosted elsewhere and is not ours, so it
+  // is sent with an empty id — that is what tells the API to forget the asset it
+  // used to own. A staged file replaces both halves after it uploads, below.
+  if (values.logoUrl !== baseline.logoUrl) {
+    payload.logoUrl = values.logoUrl;
+    payload.logoPublicId = '';
+  }
+
+  return payload;
+}
+
+function SettingsForm({
+  initial,
+  onSaved,
+}: {
+  initial: AdminStoreSettings;
+  onSaved: (saved: AdminStoreSettings) => void;
+}) {
+  const { currencySymbol } = useSettings();
+
+  // The server's values, kept apart from what is being edited so a save can tell
+  // which fields actually changed.
+  const baseline = React.useMemo(() => baselineFrom(initial), [initial]);
+  const [values, setValues] = React.useState<SettingsValues>(() => baselineFrom(initial));
 
   const [error, setError] = React.useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string[]>>({});
@@ -123,6 +194,7 @@ function SettingsForm({
   // file and then navigating away leaves nothing behind on the image host.
   const [logoFile, setLogoFile] = React.useState<File | null>(null);
   const logoFileInputRef = React.useRef<HTMLInputElement>(null);
+  const logoPreviewUrl = useObjectUrl(logoFile);
 
   function set<K extends keyof typeof values>(key: K, value: string) {
     setValues((current) => ({ ...current, [key]: value }));
@@ -139,28 +211,38 @@ function SettingsForm({
     setValues((current) => ({ ...current, logoUrl: url, logoPublicId: '' }));
   }
 
+  /** Everything the owner could save: a staged logo counts, and so does any edit. */
+  const hasChanges =
+    logoFile !== null || Object.keys(buildSettingsPayload(values, baseline)).length > 0;
+
   const mutation = useMutation({
     mutationFn: async () => {
-      // A newly chosen file is uploaded first, so the settings never point at an asset
-      // that does not exist yet — and a file chosen but never saved never reaches the
-      // image host at all. `publicId` is what later lets the API delete the logo this
-      // one replaces; an external URL sends none, because it is not ours to delete.
-      const logo = logoFile
-        ? await adminApi.uploads.image(logoFile)
-        : { imageUrl: values.logoUrl, publicId: values.logoPublicId };
+      // Only what changed is sent. The API diffs what it receives against what it
+      // stored, so omitting untouched fields also means omitting their writes.
+      const payload = buildSettingsPayload(values, baseline);
 
-      return adminApi.settings.update({
-        ...values,
-        logoUrl: logo.imageUrl,
-        logoPublicId: logo.publicId,
-        defaultMinimumStock: Number(values.defaultMinimumStock) || 0,
-      });
+      if (logoFile) {
+        // A staged file is uploaded first, and if the settings write is then refused
+        // the freshly uploaded asset is deleted again — the logo would otherwise be
+        // orphaned on the image host with no setting pointing at it.
+        return uploadAndAttach({ file: logoFile, url: '' }, (source) =>
+          adminApi.settings.update({
+            ...payload,
+            logoUrl: source.imageUrl,
+            logoPublicId: source.publicId,
+          }),
+        );
+      }
+
+      return adminApi.settings.update(payload);
     },
     onSuccess: (saved) => {
       toast.success('تم حفظ الإعدادات');
       setLogoFile(null);
       setError(null);
       setFieldErrors({});
+      // The parent remounts this form from the saved cache entry (see `key` above),
+      // so the baseline is rebuilt from the server's response without a refetch.
       onSaved(saved);
     },
     onError: (caught) => {
@@ -177,6 +259,11 @@ function SettingsForm({
     <form
       onSubmit={(event) => {
         event.preventDefault();
+        // A second Enter press while the first save is in flight would send the same
+        // update twice. The button is disabled too; this covers the keyboard path.
+        if (mutation.isPending || !hasChanges) {
+          return;
+        }
         setError(null);
         setFieldErrors({});
         mutation.mutate();
@@ -194,7 +281,13 @@ function SettingsForm({
                 عرض المتجر
               </Link>
             </Button>
-            <Button type="submit" isLoading={mutation.isPending} icon={<Save className="h-4 w-4" />}>
+            <Button
+              type="submit"
+              isLoading={mutation.isPending}
+              disabled={!hasChanges}
+              title={hasChanges ? undefined : 'لا تغييرات للحفظ'}
+              icon={<Save className="h-4 w-4" />}
+            >
               حفظ الإعدادات
             </Button>
           </>
@@ -312,6 +405,18 @@ function SettingsForm({
                     </span>
                   ) : null}
                 </div>
+
+                {/* The staged file previews from the browser (nothing was uploaded);
+                    a stored or pasted URL previews from wherever it lives. */}
+                {logoPreviewUrl || values.logoUrl ? (
+                  <div className="flex h-20 w-20 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white">
+                    <img
+                      src={logoPreviewUrl ?? values.logoUrl}
+                      alt="معاينة شعار المتجر"
+                      className="h-full w-full object-contain p-1"
+                    />
+                  </div>
+                ) : null}
 
                 <Input
                   id="logoUrl"

@@ -264,6 +264,17 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 }
 
 /**
+ * Is this the rejection `fetch` produces when its `AbortSignal` fires?
+ *
+ * Browsers reject with a `DOMException` named `AbortError`; a runtime that does not
+ * expose `DOMException` (or wraps the failure) still carries the name, so the name
+ * is checked rather than the constructor.
+ */
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+/**
  * Upload a file as `multipart/form-data`.
  *
  * A second *transport*, not a second client: the envelope, the credentials mode,
@@ -275,9 +286,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 export async function requestMultipart<T>(
   path: string,
   form: FormData,
-  options: { authenticated?: boolean; cookieHeader?: string } = {},
+  options: { authenticated?: boolean; cookieHeader?: string; signal?: AbortSignal } = {},
 ): Promise<T> {
-  const { authenticated = true, cookieHeader } = options;
+  const { authenticated = true, cookieHeader, signal } = options;
   const baseUrl = resolveBaseUrl(path, cookieHeader);
 
   const headers: Record<string, string> = { Accept: 'application/json' };
@@ -291,12 +302,26 @@ export async function requestMultipart<T>(
     headers['X-CSRF-Token'] = csrfToken;
   }
 
-  const response = await fetch(`${baseUrl}${path}`, {
-    method: 'POST',
-    headers,
-    body: form,
-    credentials: 'include',
-  });
+  let response: Response;
+
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers,
+      body: form,
+      credentials: 'include',
+      ...(signal ? { signal } : {}),
+    });
+  } catch (error) {
+    // An aborted upload is a timeout, not a network fault: the caller cancelled
+    // because the operation outran its budget. Reporting it as `ApiError` lets the
+    // form show the same kind of message as any other refusal, and — importantly —
+    // nothing has been persisted, so retrying is safe.
+    if (isAbortError(error)) {
+      throw new ApiError('انتهت مهلة رفع الصورة. لم يُحفظ شيء — حاول مرة أخرى.', 408);
+    }
+    throw error;
+  }
 
   let payload: ApiSuccess<T> | ApiFailure | undefined;
 

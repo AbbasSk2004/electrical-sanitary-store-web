@@ -2,7 +2,7 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ImagePlus, Loader2, RefreshCw, Star, Trash2, Upload } from 'lucide-react';
+import { ImagePlus, RefreshCw, Star, Trash2, Upload } from 'lucide-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import * as React from 'react';
@@ -29,6 +29,13 @@ import { useSettings } from '@/components/settings-provider';
 import { adminApi } from '@/lib/api/admin';
 import { ApiError } from '@/lib/api/api';
 import { formatMoney } from '@/lib/format';
+import {
+  EMPTY_STAGED_IMAGE,
+  hasStagedImage,
+  StagedImage,
+  uploadAndAttach,
+} from '@/lib/image-staging';
+import { useObjectUrl } from '@/lib/use-object-url';
 import type { CategoryOption, ProductDetail, ProductImage } from '@/types/api';
 
 /**
@@ -140,39 +147,6 @@ const UNIT_SUGGESTIONS = [
   'كغ',
   'ليتر',
 ];
-
-/** What the owner staged for an image: a file from their device, or a ready URL. */
-interface StagedImage {
-  file: File | null;
-  url: string;
-}
-
-const EMPTY_STAGED_IMAGE: StagedImage = { file: null, url: '' };
-
-function hasStagedImage(image: StagedImage): boolean {
-  return Boolean(image.file) || image.url.trim().length > 0;
-}
-
-/**
- * Turn a staged choice into what the image endpoints expect.
- *
- * This is the **only** place a file reaches Cloudinary from the admin: a chosen file is
- * uploaded and its `publicId` is kept so the asset can be deleted again; a pasted URL is
- * passed through untouched, because an image hosted elsewhere is displayed, never
- * claimed. Both the "attach the first image" and "replace an image" flows call this, so
- * there is one implementation of the rule.
- */
-async function resolveImageSource(image: StagedImage): Promise<{
-  imageUrl: string;
-  publicId?: string;
-}> {
-  if (image.file) {
-    const stored = await adminApi.uploads.image(image.file);
-    return { imageUrl: stored.imageUrl, publicId: stored.publicId };
-  }
-
-  return { imageUrl: image.url.trim() };
-}
 
 export function ProductForm({ product }: { product?: ProductDetail }) {
   const isEditing = Boolean(product);
@@ -331,8 +305,12 @@ export function ProductForm({ product }: { product?: ProductDetail }) {
 
     if (imageWasRequested) {
       try {
-        const image = await resolveImageSource(stagedImage);
-        await adminApi.products.addImage(created.id, image);
+        // If the upload succeeds but attaching it is refused, the freshly uploaded
+        // asset is deleted again — there is no product row that will ever point at
+        // it, and leaving it would grow the image account with every failed save.
+        await uploadAndAttach(stagedImage, (source) =>
+          adminApi.products.addImage(created.id, source),
+        );
       } catch (error) {
         toast.error(
           error instanceof ApiError
@@ -663,12 +641,22 @@ function StagedImageFields({
   onChange: (image: StagedImage) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
 }) {
+  const previewUrl = useObjectUrl(image.file);
+
   return (
     <div className="space-y-3">
       <p className="text-sm leading-relaxed text-slate-600">
         اختر صورة الآن إن أردت — لن تُرفع قبل أن تُحفظ المنتج. يمكنك أيضاً تركها وإضافتها
         لاحقاً من صفحة المنتج.
       </p>
+
+      {previewUrl ? (
+        <div className="relative h-40 w-40 overflow-hidden rounded-lg border border-slate-200 bg-white">
+          {/* A local, not-yet-uploaded file: the preview comes from the browser, not
+              from the network. */}
+          <img src={previewUrl} alt="معاينة الصورة المختارة" className="h-full w-full object-contain p-2" />
+        </div>
+      ) : null}
 
       <input
         ref={fileInputRef}
@@ -735,6 +723,14 @@ function StagedImageFields({
  * Replacing an image keeps the image's slot — its position and whether it is the
  * primary one — and deletes the file it superseded, so the provider account does not
  * accumulate assets the shop no longer references.
+ *
+ * ## Selecting an image never uploads it
+ *
+ * Each image operation here (add, replace, remove) has its own explicit save action:
+ * the add button, the replace dialog's confirm button, the removal dialog. Choosing a
+ * file only stages it for a local preview; the file leaves the browser when — and only
+ * when — that operation's save action is pressed. There is deliberately no intermediate
+ * "upload" step: the save action is what uploads and persists.
  */
 function ProductImagesPanel({ product }: { product: ProductDetail }) {
   const queryClient = useQueryClient();
@@ -749,6 +745,14 @@ function ProductImagesPanel({ product }: { product: ProductDetail }) {
   const [replacement, setReplacement] = React.useState<StagedImage>(EMPTY_STAGED_IMAGE);
   const [replaceError, setReplaceError] = React.useState<string | null>(null);
   const replaceFileInputRef = React.useRef<HTMLInputElement>(null);
+  const replacementPreviewUrl = useObjectUrl(replacement.file);
+
+  // A file the owner has chosen but not yet added. It stays in the browser until
+  // they press "إضافة الصورة" — the save action for this image. Picking the wrong
+  // file from their device must not create an asset nobody asked for, and picking a
+  // different one before adding simply replaces the staged file.
+  const [pendingFile, setPendingFile] = React.useState<File | null>(null);
+  const pendingPreviewUrl = useObjectUrl(pendingFile);
 
   const images: ProductImage[] = product.images;
 
@@ -763,16 +767,14 @@ function ProductImagesPanel({ product }: { product: ProductDetail }) {
   }
 
   const uploadMutation = useMutation({
-    mutationFn: async (file: File) => {
-      const stored = await adminApi.uploads.image(file);
-      return adminApi.products.addImage(product.id, {
-        imageUrl: stored.imageUrl,
-        publicId: stored.publicId,
-      });
-    },
+    mutationFn: (file: File) =>
+      uploadAndAttach({ file, url: '' }, (source) =>
+        adminApi.products.addImage(product.id, source),
+      ),
     onSuccess: () => {
       toast.success('تمت إضافة الصورة');
       setUploadError(null);
+      setPendingFile(null);
       refresh();
     },
     onError: (error) => {
@@ -806,10 +808,10 @@ function ProductImagesPanel({ product }: { product: ProductDetail }) {
   });
 
   const replaceMutation = useMutation({
-    mutationFn: async (imageId: string) => {
-      const source = await resolveImageSource(replacement);
-      return adminApi.products.replaceImage(product.id, imageId, source);
-    },
+    mutationFn: (imageId: string) =>
+      uploadAndAttach(replacement, (source) =>
+        adminApi.products.replaceImage(product.id, imageId, source),
+      ),
     onSuccess: () => {
       toast.success('تم استبدال الصورة');
       closeReplaceDialog();
@@ -912,42 +914,75 @@ function ProductImagesPanel({ product }: { product: ProductDetail }) {
       )}
 
       <div className="space-y-3 border-t border-slate-100 pt-4">
-        <div className="flex flex-wrap gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp,image/avif"
-            className="hidden"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) {
-                setUploadError(null);
-                uploadMutation.mutate(file);
-              }
-              // Reset so choosing the same file twice still fires a change event.
-              event.target.value = '';
-            }}
-          />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,image/avif"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) {
+              setUploadError(null);
+              // Staged, not uploaded: the file leaves the browser only when the
+              // owner presses "إضافة الصورة" below, so a mis-click costs nothing.
+              setPendingFile(file);
+            }
+            // Reset so choosing the same file twice still fires a change event.
+            event.target.value = '';
+          }}
+        />
 
+        <div className="flex flex-wrap gap-2">
           <Button
             type="button"
             variant="secondary"
             onClick={() => fileInputRef.current?.click()}
-            disabled={uploadMutation.isPending}
-            icon={
-              uploadMutation.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Upload className="h-4 w-4" />
-              )
-            }
+            icon={<Upload className="h-4 w-4" />}
           >
-            {uploadMutation.isPending ? 'جارٍ الرفع…' : 'رفع صورة'}
+            {pendingFile ? 'اختيار صورة أخرى' : 'اختيار صورة من الجهاز'}
           </Button>
           <p className="self-center text-xs text-slate-500">
             JPEG أو PNG أو WebP أو AVIF · حتى 5 ميغابايت
           </p>
         </div>
+
+        {pendingFile && pendingPreviewUrl ? (
+          <div className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-white">
+              <img
+                src={pendingPreviewUrl}
+                alt="معاينة الصورة المختارة"
+                className="h-full w-full object-contain"
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium text-slate-700">{pendingFile.name}</p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                لم تُرفع بعد — تُرفع وتُضاف عند الضغط على «إضافة الصورة».
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  isLoading={uploadMutation.isPending}
+                  icon={<Upload className="h-4 w-4" />}
+                  onClick={() => uploadMutation.mutate(pendingFile)}
+                >
+                  إضافة الصورة
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={uploadMutation.isPending}
+                  onClick={() => setPendingFile(null)}
+                >
+                  إلغاء
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {uploadError ? <Alert tone="warning">{uploadError}</Alert> : null}
 
@@ -1003,6 +1038,16 @@ function ProductImagesPanel({ product }: { product: ProductDetail }) {
                 event.target.value = '';
               }}
             />
+
+            {replacementPreviewUrl ? (
+              <div className="relative h-32 w-32 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <img
+                  src={replacementPreviewUrl}
+                  alt="معاينة الصورة البديلة"
+                  className="h-full w-full object-contain p-2"
+                />
+              </div>
+            ) : null}
 
             <div className="flex flex-wrap items-center gap-2">
               <Button

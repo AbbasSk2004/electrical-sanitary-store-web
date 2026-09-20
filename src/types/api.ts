@@ -39,6 +39,8 @@ export interface ApiFailure {
   errors?: Record<string, string[]>;
   path: string;
   timestamp: string;
+  /** Correlation id printed in the server's logs, for support follow-up. */
+  requestId?: string;
 }
 
 export interface PaginationMeta {
