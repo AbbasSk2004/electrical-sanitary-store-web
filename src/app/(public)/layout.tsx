@@ -5,6 +5,7 @@ import { SiteFooter } from '@/components/public/site-footer';
 import { SiteHeader } from '@/components/public/site-header';
 import { SettingsProvider } from '@/components/settings-provider';
 import { settingsApi } from '@/lib/api/public';
+import { getFaviconUrl, getSocialImageUrl } from '@/lib/logo-url';
 
 /**
  * The storefront shell.
@@ -37,6 +38,13 @@ export async function generateMetadata(): Promise<Metadata> {
     ? `${settings.storeName} — ${settings.tagline}`
     : settings.storeName;
 
+  // Built from the settings already fetched above, so the tab icon costs no extra
+  // request. Each is `undefined` when no logo is set, which leaves the tag out of the
+  // head rather than pointing the browser at an empty URL.
+  const iconUrl = getFaviconUrl(settings.logoUrl);
+  const appleIconUrl = getFaviconUrl(settings.logoUrl, 180);
+  const socialImageUrl = getSocialImageUrl(settings.logoUrl);
+
   return {
     title: {
       default: title,
@@ -45,6 +53,17 @@ export async function generateMetadata(): Promise<Metadata> {
     description:
       settings.description ||
       `تصفّح كتالوج المنتجات في ${settings.storeName} واطلب عبر واتساب.`,
+    // The logo the owner set, in the browser tab and on a saved-to-home-screen icon.
+    // Deliberately not a file under `app/`: a file convention takes this slot from the
+    // metadata field and freezes it at build time, which is the bug this replaces.
+    icons: iconUrl
+      ? {
+          icon: [{ url: iconUrl, type: 'image/png', sizes: '64x64' }],
+          apple: appleIconUrl
+            ? [{ url: appleIconUrl, type: 'image/png', sizes: '180x180' }]
+            : undefined,
+        }
+      : undefined,
     // The storefront is meant to be found. `/admin` overrides this to `noindex`.
     robots: { index: true, follow: true },
     openGraph: {
@@ -52,6 +71,15 @@ export async function generateMetadata(): Promise<Metadata> {
       siteName: settings.storeName,
       title,
       description: settings.description || undefined,
+      images: socialImageUrl
+        ? [{ url: socialImageUrl, width: 1200, height: 630, alt: settings.storeName }]
+        : undefined,
+    },
+    twitter: {
+      card: 'summary',
+      title,
+      description: settings.description || undefined,
+      images: socialImageUrl ? [socialImageUrl] : undefined,
     },
     alternates: {
       canonical: '/',
