@@ -100,34 +100,37 @@ cp .env.example .env.local
 
 | Variable | Required | Value |
 |---|---|---|
-| `NEXT_PUBLIC_API_URL` | **yes** | Base URL of the API, **without** `/api` and **without** a trailing slash. Local: `http://localhost:3001` |
+| `API_URL` | **yes, server-only** | Base URL for server-side API reads, **without** `/api` or a trailing slash. Local: `http://localhost:3001`. Never add a `NEXT_PUBLIC_` prefix. |
 | `NEXT_PUBLIC_SITE_URL` | **yes** | Public origin of this site. Used for canonical URLs, Open Graph and the sitemap. Local: `http://localhost:3000` |
-| `NEXT_PUBLIC_BACKEND_URL` | **yes for the admin proxy** | Upstream API origin for `/api/admin/*`; keep it equal to `NEXT_PUBLIC_API_URL`. Local: `http://localhost:3001` |
+| `BACKEND_URL` | **yes, server-only** | Upstream API origin for the browser `/api/admin/*` and `/api/public/*` proxy; keep it equal to `API_URL`. Local: `http://localhost:3001`. |
 | `NEXT_PUBLIC_AUTH_API_URL` | no | Keep empty to send browser admin requests through the same-origin proxy and preserve first-party cookies. |
 | `NEXT_PUBLIC_IMAGE_HOSTS` | no | Extra image hosts for `next/image`, comma-separated. Cloudinary is always allowed. |
 | `REVALIDATE_SECRET` | **yes in production** | Server-only shared secret; must match the backend value. Never use a `NEXT_PUBLIC_` prefix. |
 
 ### Validation is strict, with no fallbacks
 
-`src/lib/env.ts` reads each public variable **as a literal** and throws a `FATAL` error at
-module scope when it is missing or not a valid URL:
+`src/lib/env.ts` validates the server API origin when running on the server. In the
+browser, the API base is empty so requests target the storefront's own `/api` paths:
 
 ```ts
-export const API_URL = requirePublic('NEXT_PUBLIC_API_URL', process.env.NEXT_PUBLIC_API_URL);
+export const API_URL =
+  typeof window === 'undefined' ? requireUrl('API_URL', process.env.API_URL) : '';
 ```
 
 Two reasons this is written the way it is:
 
-1. **No fallbacks.** A missing URL must break the build, not produce a site that quietly
-   calls `undefined/products`. In Next.js the throw happens during `next build` page-data
-   collection, so CI and Vercel fail immediately.
-2. **Literal access.** `process.env.NEXT_PUBLIC_API_URL` is replaced with the actual string
-   at build time. A *dynamic* lookup such as `process.env[name]` is **not** replaced and
-   evaluates to `undefined` in the browser — a bug that only appears in a production build.
+1. **No server fallback.** A missing `API_URL` stops server rendering or build page-data
+   collection; a missing `BACKEND_URL` makes the proxy return 503.
+2. **Same-origin browser requests.** Backend addresses do not use `NEXT_PUBLIC_` and are
+   not embedded in client JavaScript. The server proxy preserves paths and query strings.
+   Public proxy requests accept only GET/HEAD and do not forward session credentials.
+   Admin requests retain their streamed bodies, Origin and first-party cookie behavior.
 
-> **Reminder:** create `frontend/.env.local` with both required variables before starting the
-> dev server, and add the same two to your hosting provider's environment settings (Vercel →
-> Settings → Environment Variables) before deploying. `.env.local` is gitignored.
+> **Reminder:** configure `API_URL`, `BACKEND_URL` and `NEXT_PUBLIC_SITE_URL` in
+> `frontend/.env.local` and Vercel → Settings → Environment Variables. Remove the former
+> `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_BACKEND_URL` variables, then redeploy.
+> `.env.local` is gitignored. The upstream remains a publicly reachable API; this change
+> keeps its address out of normal browser bundles and requests.
 
 ---
 
@@ -581,7 +584,7 @@ has to be attached.
 
 ```bash
 # 1. configure
-cp .env.example .env.local    # set NEXT_PUBLIC_API_URL and NEXT_PUBLIC_SITE_URL
+cp .env.example .env.local    # set API_URL, BACKEND_URL and NEXT_PUBLIC_SITE_URL
 
 # 2. make sure the API is running (in another terminal)
 cd ../backend && npm run start:dev
@@ -664,11 +667,11 @@ configured to misdirect a real enquiry.
 
 | Symptom | Cause |
 |---|---|
-| `FATAL: NEXT_PUBLIC_API_URL is not set` | Missing variable. Add it to `.env.local` (and to your host's environment) and rebuild. |
+| `FATAL: API_URL is not set` | Missing server variable. Add it to `.env.local` and your host's environment, then rebuild. |
 | `FATAL: ... is not a valid absolute URL` | The value must include the scheme, e.g. `http://localhost:3001`. |
-| Every page 500s on first load | The API is not running, or `NEXT_PUBLIC_API_URL` is wrong. |
+| Every page 500s on first load | The API is not running, or server `API_URL` is wrong. |
 | The build fails fetching page data | The API is unreachable at build time — see [Production build and start](#production-build-and-start). |
-| Admin redirects to login repeatedly | Check `NEXT_PUBLIC_BACKEND_URL`, keep `NEXT_PUBLIC_AUTH_API_URL` empty for the same-origin proxy, and verify cookies are forwarded. |
+| Admin redirects to login repeatedly | Check server `BACKEND_URL`, keep `NEXT_PUBLIC_AUTH_API_URL` empty for the same-origin proxy, and verify cookies are forwarded. |
 | Admin actions fail with 403 | The CSRF cookie is missing. Reload the page; `/auth/me` re-issues it. |
 | A price you just changed still shows the old value | Check the backend revalidation logs, `REVALIDATE_URL`, and matching `REVALIDATE_SECRET`; the 24-hour window is only the fallback when on-demand invalidation fails. |
 | A product image does not appear | The host is not allow-listed for optimisation — it should still render via the fallback. Add the host to `NEXT_PUBLIC_IMAGE_HOSTS`. |
@@ -680,9 +683,9 @@ configured to misdirect a real enquiry.
 
 ## Deployment
 
-1. Set `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_SITE_URL` in the host's environment (Vercel →
+1. Set server-only `API_URL` and public `NEXT_PUBLIC_SITE_URL` in the host's environment (Vercel →
    Settings → Environment Variables, or `.env.production` on a VPS). Set
-   `NEXT_PUBLIC_BACKEND_URL` to the same API origin and keep `NEXT_PUBLIC_AUTH_API_URL`
+   server-only `BACKEND_URL` to the same API origin and keep `NEXT_PUBLIC_AUTH_API_URL`
    empty for the admin proxy. Configure `REVALIDATE_SECRET` to match the backend.
 2. `npm ci && npm run build`
 3. `npm run start`
@@ -692,6 +695,8 @@ Notes:
 - Browser admin requests use the **same-origin `/api/admin/*` proxy**, which forwards
   session cookies to the backend and returns fresh cookies on the storefront origin.
   Preserve this proxy when hosting the API on a different domain.
+- Browser public reads use `/api/public/*` on the storefront origin. Server Components
+  fetch from `API_URL` directly, retaining the 86400-second tagged cache policy.
 - **`NEXT_PUBLIC_*` values are baked in at build time.** Changing one requires a rebuild — a
   redeploy of the same artifact will not pick it up.
 - **`NEXT_PUBLIC_SITE_URL` must be the real public origin**, because it drives canonical URLs,

@@ -163,12 +163,12 @@ export function pathSegment(value: string): string {
  * One rule, defined once and used by every transport, so `request` and
  * `requestMultipart` cannot drift apart:
  *
- *   • Server (a `cookieHeader` is present) — Cloud Run directly, with the
- *     incoming cookie forwarded explicitly. The server must never call the
- *     same-origin proxy: that would send Vercel back into itself.
+ *   • Server — the server-only API_URL directly, with any incoming cookie
+ *     forwarded explicitly. The server never calls its own same-origin proxy.
  *   • Browser admin (`/api/admin/*`) — the same-origin proxy, so `Set-Cookie`
  *     lands on the frontend origin (first-party) and Safari keeps the session.
- *   • Everything else (public) — Cloud Run directly, bypassing the proxy.
+ *   • Browser public reads — the same-origin public proxy, keeping the backend
+ *     origin out of the client bundle.
  */
 function resolveBaseUrl(path: string, cookieHeader?: string): string {
   if (cookieHeader) {

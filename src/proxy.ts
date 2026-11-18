@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
- * Auth proxy — makes cross-origin session cookies first-party for Safari/WebKit.
+ * API proxy — keeps backend URLs on the server and session cookies first-party.
  *
  * ## Why this exists
  *
- * The backend (`store-backend-*.run.app`) sets `SameSite=None; Secure` cookies on
+ * The backend sets `SameSite=None; Secure` cookies on
  * login. Chromium accepts these when the browser directly targets the backend, but
  * Safari/iOS's Intelligent Tracking Prevention treats the session cookie as a
  * third-party cookie (different registrable domain from `skaiki-store.vercel.app`)
@@ -14,33 +14,43 @@ import { NextRequest, NextResponse } from 'next/server';
  * the shell immediately calls `/me`, gets 401, and the guard sends them back to
  * `/admin/login` — cycling forever.
  *
-  * This proxy turns every `/api/admin/*` browser request into a server-to-server call
-  * so the Set-Cookie lands on `skaiki-store.vercel.app` (same origin, no ITP
-  * restriction). After login the session cookie is first-party and survives across
-  * all browsers. Reads, writes, and uploads also pass through
-  * the proxy so the browser's `admin_session` cookie is forwarded to Cloud Run on
-  * every authenticated request, and the browser stores any fresh cookies on the
-  * frontend origin.
-  *
-  * The proxy only touches `/api/admin/*`. All other traffic (public
-  * products, categories, settings) goes straight to the backend without
-  * touching the proxy, preserving original behavior.
+ * This proxy turns every `/api/admin/*` browser request into a server-to-server call
+ * so Set-Cookie lands on the storefront origin. Reads, writes and uploads retain
+ * their original cookies, Origin and streamed bodies. Public browser GET/HEAD
+ * requests use `/api/public/*` without forwarding session credentials. Server
+ * Components still fetch public data directly with their existing cache tags.
  */
 
-const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL;
+const BACKEND = process.env.BACKEND_URL;
 
-/** All protected admin routes go through the proxy — everything else passes through. */
+/** Only the backend's admin and public API namespaces are proxied. */
 function matches(path: string): boolean {
-  return path === '/api/admin' || path.startsWith('/api/admin/');
+  return (
+    path === '/api/admin' ||
+    path.startsWith('/api/admin/') ||
+    path === '/api/public' ||
+    path.startsWith('/api/public/')
+  );
 }
 
 export async function proxy(request: NextRequest) {
   const url = new URL(request.url);
   const pathname = url.pathname;
 
-  if (!matches(pathname) || !BACKEND) {
-    // Not an auth route, or backend URL not configured — let Next.js serve it normally.
+  if (!matches(pathname)) {
     return undefined;
+  }
+
+  if (!BACKEND) {
+    return NextResponse.json({ message: 'API proxy is not configured.' }, { status: 503 });
+  }
+
+  const isPublic = pathname === '/api/public' || pathname.startsWith('/api/public/');
+  if (isPublic && request.method !== 'GET' && request.method !== 'HEAD') {
+    return NextResponse.json(
+      { message: 'Method not allowed.' },
+      { status: 405, headers: { Allow: 'GET, HEAD' } },
+    );
   }
 
   // Forward the original pathname and query string unchanged.
@@ -59,6 +69,11 @@ export async function proxy(request: NextRequest) {
   //   - Cookie header carries the browser's admin_session + admin_csrf tokens.
   const upstreamHeaders = new Headers(request.headers);
   upstreamHeaders.delete('Host');
+  if (isPublic) {
+    upstreamHeaders.delete('Cookie');
+    upstreamHeaders.delete('Authorization');
+    upstreamHeaders.delete('X-CSRF-Token');
+  }
   // Let the upstream runtime determine framing for streamed bodies. Keeping a
   // stale Content-Length from the edge request while forwarding a stream can
   // mismatch multipart payloads, so drop it and let fetch set framing.
@@ -79,6 +94,8 @@ export async function proxy(request: NextRequest) {
     body,
     // Server-to-server — no credentials mode restriction applies.
     credentials: 'omit',
+    // Admin data stays private; public browser reads are not a second ISR cache.
+    cache: 'no-store',
     // Required by Node/undici fetch when body is a ReadableStream.
     ...(body ? { duplex: 'half' as const } : {}),
   };
@@ -104,7 +121,7 @@ export async function proxy(request: NextRequest) {
     // skaiki-store.vercel.app. It is now a first-party cookie; Safari's ITP no
     // longer applies, and the session survives across all browsers.
     const setCookieValues = upstreamResp.headers.getSetCookie();
-    if (setCookieValues) {
+    if (!isPublic && setCookieValues) {
       for (const c of setCookieValues) {
         respHeaders.append('Set-Cookie', c);
       }
@@ -118,16 +135,14 @@ export async function proxy(request: NextRequest) {
 }
 
 /**
- * Match all protected admin API routes.
+ * Match protected admin API routes and anonymous public reads.
  *
  * Every browser request to `/api/admin/*` goes through this proxy so that the
  * backend's Set-Cookie headers land on `skaiki-store.vercel.app` (first-party)
- * instead of `store-backend-*.run.app` (cross-site). Safari's ITP blocks the
- * latter; the former works in every browser.
- *
- * Public routes (`/api/public/*`) are deliberately excluded — they need no
- * session cookie and routing them through the proxy would be unnecessary overhead.
+ * instead of the cross-site backend. `/api/public/*` browser reads share the
+ * same origin while server-side public fetches retain their cache policy.
+ * `/api/revalidate` is excluded and continues to run in Next.js itself.
  */
 export const config = {
-  matcher: ['/api/admin/:path*'],
+  matcher: ['/api/admin/:path*', '/api/public/:path*'],
 };

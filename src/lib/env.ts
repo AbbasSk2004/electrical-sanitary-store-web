@@ -1,23 +1,14 @@
 /**
  * Frontend environment contract.
  *
- * ## Why the values are read as literals
- *
- * `process.env.NEXT_PUBLIC_API_URL` is replaced with the actual string by the
- * Next.js compiler when it bundles client code. A *dynamic* lookup such as
- * `process.env[name]` or `process.env['NEXT_PUBLIC_' + suffix]` is **not**
- * replaced, so it evaluates to `undefined` in the browser — a bug that only shows
- * up in a production build and only for client components. Every public variable
- * is therefore read once, by name, as a literal.
- *
- * ## Why there are no fallbacks
- *
- * A missing URL must break the build, not produce a site that quietly calls
- * `undefined/products`. There is no default here on purpose: a fallback would make
- * exactly that failure mode invisible until a customer saw it.
+ * API_URL is server-only. Browser requests use the storefront's own /api paths,
+ * whose proxy knows the upstream BACKEND_URL. The backend origin therefore does
+ * not need to be embedded in client JavaScript. Public site/image configuration
+ * still uses literal NEXT_PUBLIC_ reads so Next.js can compile those values.
+ * Missing required server URLs fail rather than silently targeting another host.
  */
 
-function requirePublic(name: 'NEXT_PUBLIC_API_URL' | 'NEXT_PUBLIC_SITE_URL', value?: string): string {
+function requireUrl(name: 'API_URL' | 'NEXT_PUBLIC_SITE_URL', value?: string): string {
   if (!value || value.trim() === '') {
     throw new Error(
       `FATAL: ${name} is not set. Add it to .env.local (see .env.example) and to your ` +
@@ -30,7 +21,7 @@ function requirePublic(name: 'NEXT_PUBLIC_API_URL' | 'NEXT_PUBLIC_SITE_URL', val
   try {
     new URL(trimmed);
   } catch {
-    throw new Error(`FATAL: ${name} is not a valid absolute URL (got "${trimmed}").`);
+    throw new Error(`FATAL: ${name} is not a valid absolute URL.`);
   }
 
   // A trailing slash would produce `//api/public/...` once paths are appended.
@@ -63,8 +54,9 @@ function requireAuthApiUrl(value?: string): string {
   return trimmed.replace(/\/+$/, '');
 }
 
-export const API_URL = requirePublic('NEXT_PUBLIC_API_URL', process.env.NEXT_PUBLIC_API_URL);
-export const SITE_URL = requirePublic('NEXT_PUBLIC_SITE_URL', process.env.NEXT_PUBLIC_SITE_URL);
+export const API_URL =
+  typeof window === 'undefined' ? requireUrl('API_URL', process.env.API_URL) : '';
+export const SITE_URL = requireUrl('NEXT_PUBLIC_SITE_URL', process.env.NEXT_PUBLIC_SITE_URL);
 export const AUTH_API_URL = requireAuthApiUrl(process.env.NEXT_PUBLIC_AUTH_API_URL);
 
 /** Hosts the image optimiser may fetch from. Cloudinary is always allowed. */
