@@ -3,13 +3,17 @@ import type { MetadataRoute } from 'next';
 import { categoriesApi, productsApi } from '@/lib/api/public';
 import { SITE_URL } from '@/lib/env';
 
+// Render XML per request so Vercel cannot retain a separate stale metadata
+// response. Product/category fetches keep their explicit 86400-second tags.
+export const revalidate = 0;
+
 /**
  * `sitemap.xml`.
  *
  * Built from the live catalogue, so a product the owner adds appears to crawlers
- * without anyone remembering to update a file. The fetches are cached (see
- * `lib/api/public/`), and Next regenerates this route on its own schedule, so this
- * does not run on every request.
+ * without anyone remembering to update a file. The XML is rendered per request
+ * from cached public reads (see `lib/api/public/`); only expired or invalidated
+ * fetch entries contact the backend.
  *
  * ## Only public, indexable routes
  *

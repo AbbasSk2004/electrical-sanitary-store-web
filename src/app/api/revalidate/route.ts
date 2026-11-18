@@ -1,11 +1,7 @@
-import { revalidatePath, revalidateTag } from 'next/cache';
+import { revalidateTag } from 'next/cache';
 import { NextResponse } from 'next/server';
 
-import {
-  isPublicCacheTag,
-  PUBLIC_CACHE_TAGS,
-  type PublicCacheTag,
-} from '@/lib/cache/public-cache';
+import { isPublicCacheTag, type PublicCacheTag } from '@/lib/cache/public-cache';
 
 /**
  * Expire public storefront cache entries after a backend mutation.
@@ -76,14 +72,6 @@ export async function POST(incoming: Request): Promise<NextResponse> {
     // `{ expire: 0 }` is Next 16's immediate expiration: the entry is expired, not
     // merely marked for background refresh, so the next visitor sees the new value.
     revalidateTag(tag, { expire: 0 });
-  }
-
-  if (
-    requested.includes(PUBLIC_CACHE_TAGS.products) ||
-    requested.includes(PUBLIC_CACHE_TAGS.categories)
-  ) {
-    // Expire the metadata route itself as well as its tagged catalogue reads.
-    revalidatePath('/sitemap.xml');
   }
 
   return NextResponse.json({ revalidated: requested });

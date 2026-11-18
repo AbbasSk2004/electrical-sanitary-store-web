@@ -319,6 +319,13 @@ The application uses tagged `fetch` caching; Cache Components are not enabled.
 | `productsApi.get()` | 60 seconds | 86400 seconds | `products` | `/products/[slug]` and its metadata |
 | `productsApi.sitemapEntries()` | 3600 seconds | 86400 seconds | `products` | `/sitemap.xml` |
 
+`/sitemap.xml` renders its XML per request (`export const revalidate = 0`) so a
+separate Vercel metadata response cache cannot retain stale catalogue URLs.
+Its product and category fetches still use explicit 86400-second intervals and
+the existing tags. Repeated requests reuse those cached reads; invalidating
+`products` or `categories` refreshes the corresponding data on the next request.
+The sitemap XML itself is not a static ISR response.
+
 The 24-hour interval is a fallback. Next.js refreshes expired entries when another
 request arrives; it does not schedule a refresh at midnight. Routes that consume
 `searchParams` remain dynamic, and their public data reads retain the existing cache
@@ -328,10 +335,9 @@ On-demand invalidation remains active: a successful backend `POST`, `PUT`, `PATC
 `DELETE` passes through `PublicCacheInterceptor`, which sends the affected tags to
 `POST /api/revalidate` with `X-Revalidate-Secret`. The endpoint accepts only `settings`,
 `categories` and `products`, then calls `revalidateTag(tag, { expire: 0 })`. This expires
-entries immediately so the next read fetches fresh data. A validated `products` or
-`categories` invalidation also calls `revalidatePath('/sitemap.xml')` once to expire
-the sitemap metadata route. Settings-only invalidation does not expire that path.
-No per-product tags are used.
+entries immediately so the next read fetches fresh data, including the public reads
+used to render the sitemap. Settings-only invalidation does not expire its product
+or category data. No path-based invalidation or per-product tags are used.
 
 | Backend mutation path prefix | Expired tags | Effect |
 |---|---|---|
