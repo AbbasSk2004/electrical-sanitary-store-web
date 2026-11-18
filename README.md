@@ -328,8 +328,10 @@ On-demand invalidation remains active: a successful backend `POST`, `PUT`, `PATC
 `DELETE` passes through `PublicCacheInterceptor`, which sends the affected tags to
 `POST /api/revalidate` with `X-Revalidate-Secret`. The endpoint accepts only `settings`,
 `categories` and `products`, then calls `revalidateTag(tag, { expire: 0 })`. This expires
-entries immediately so the next read fetches fresh data. No path-based invalidation
-or per-product tags are used.
+entries immediately so the next read fetches fresh data. A validated `products` or
+`categories` invalidation also calls `revalidatePath('/sitemap.xml')` once to expire
+the sitemap metadata route. Settings-only invalidation does not expire that path.
+No per-product tags are used.
 
 | Backend mutation path prefix | Expired tags | Effect |
 |---|---|---|
