@@ -103,6 +103,10 @@ export async function proxy(request: NextRequest) {
   return fetch(upstreamUrl, fetchOptions).then(async (upstreamResp) => {
     const status = upstreamResp.status;
     const respHeaders = new Headers(upstreamResp.headers);
+    // Node fetch decodes compressed bodies but retains the wire headers. The
+    // forwarded body needs fresh framing so browsers do not decode it twice.
+    respHeaders.delete('Content-Encoding');
+    respHeaders.delete('Content-Length');
     // Remove any combined Set-Cookie that Headers construction may have merged,
     // then re-append each cookie individually so admin_session and admin_csrf
     // stay separate headers.
