@@ -19,9 +19,9 @@ import { buildQuery, pathSegment, request } from '../api';
  *
  * ## Cache windows
  *
- * The catalogue is cached for a minute and tagged `products`, so an admin change
- * expires it immediately while an ordinary visitor never waits on the API. The
- * sitemap uses its own, much longer window — it is read by crawlers, not people.
+ * The catalogue and sitemap are cached for 24 hours and tagged `products`.
+ * Relevant admin writes expire that tag immediately, so changed content does
+ * not have to wait for the time-based fallback.
  */
 
 export interface PublicProductQuery {

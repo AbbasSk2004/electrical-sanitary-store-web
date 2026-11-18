@@ -12,12 +12,12 @@
  * ## The three tags
  *
  *   • `settings`  — store name, tagline, address, phone, WhatsApp number,
- *                   opening hours. Changes rarely; cached five minutes.
+ *                   opening hours. Changes rarely; cached 24 hours.
  *   • `categories` — the category list and each category page (both include
  *                   product counts). Also rarely changed.
  *   • `products`   — product listings, product detail pages, availability,
- *                   and the sitemap's product slugs. Cached one minute so a
- *                   price or stock edit appears promptly.
+ *                   and the sitemap's product slugs. Cached 24 hours, with
+ *                   immediate expiration after a relevant admin write.
  *
  * The actual invalidation after a write is triggered by the NestJS backend
  * (`PublicCacheInterceptor`), which calls the storefront's `/api/revalidate`
@@ -45,17 +45,16 @@ export function isPublicCacheTag(value: unknown): value is PublicCacheTag {
 /**
  * How long each kind of public read is served from cache.
  *
- * The trade-off is explicit: a product deactivated in the admin can remain on
- * the storefront for up to a minute. That is the correct side to err on for a
- * shop — the alternative is that every customer view waits on the database.
- * Targeted invalidation (triggered by the backend after each write) is what
- * makes the owner's own edits appear immediately.
+ * Time-based revalidation is a 24-hour fallback, triggered by the next request
+ * after the interval expires. Targeted invalidation from the backend expires
+ * entries immediately after a relevant write. If that notification fails,
+ * cached content can remain stale until the fallback refresh succeeds.
  */
 export const PUBLIC_REVALIDATE_SECONDS = {
   /** Settings and categories: rarely changed, rendered on every page. */
-  settings: 300,
-  /** Products: a price or stock change should appear promptly. */
-  catalogue: 60,
+  settings: 86400,
+  /** Products: relevant writes expire the products tag immediately. */
+  catalogue: 86400,
   /** The sitemap: read by crawlers, not people. */
-  sitemap: 3600,
+  sitemap: 86400,
 } as const;

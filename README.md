@@ -102,7 +102,10 @@ cp .env.example .env.local
 |---|---|---|
 | `NEXT_PUBLIC_API_URL` | **yes** | Base URL of the API, **without** `/api` and **without** a trailing slash. Local: `http://localhost:3001` |
 | `NEXT_PUBLIC_SITE_URL` | **yes** | Public origin of this site. Used for canonical URLs, Open Graph and the sitemap. Local: `http://localhost:3000` |
+| `NEXT_PUBLIC_BACKEND_URL` | **yes for the admin proxy** | Upstream API origin for `/api/admin/*`; keep it equal to `NEXT_PUBLIC_API_URL`. Local: `http://localhost:3001` |
+| `NEXT_PUBLIC_AUTH_API_URL` | no | Keep empty to send browser admin requests through the same-origin proxy and preserve first-party cookies. |
 | `NEXT_PUBLIC_IMAGE_HOSTS` | no | Extra image hosts for `next/image`, comma-separated. Cloudinary is always allowed. |
+| `REVALIDATE_SECRET` | **yes in production** | Server-only shared secret; must match the backend value. Never use a `NEXT_PUBLIC_` prefix. |
 
 ### Validation is strict, with no fallbacks
 
@@ -301,16 +304,43 @@ visitor's cache into another's.
 
 ### Public data fetching and caching
 
-`lib/api/public.ts` sets a revalidation window per resource:
+`src/lib/cache/public-cache.ts` owns the public fetch policy for Next.js 16.3.
+The application uses tagged `fetch` caching; Cache Components are not enabled.
 
-| Resource | Window | Reasoning |
+| Cached read | Before migration | Current interval | Tag | Routes consuming the read |
+|---|---|---|---|---|
+| `settingsApi.get()` | 300 seconds | 86400 seconds | `settings` | Public layout and metadata, `/`, `/products`, `/products/[slug]`, `/categories`, `/categories/[slug]`, `/contact` |
+| `categoriesApi.list()` | 300 seconds | 86400 seconds | `categories` | `/`, `/products`, `/categories`, `/categories/[slug]`, `/sitemap.xml` |
+| `categoriesApi.get()` | 300 seconds | 86400 seconds | `categories` | `/categories/[slug]` |
+| `productsApi.list()` | 60 seconds | 86400 seconds | `products` | `/`, `/products` (including search, sort and pagination), `/categories/[slug]`, related products on `/products/[slug]` |
+| `productsApi.get()` | 60 seconds | 86400 seconds | `products` | `/products/[slug]` and its metadata |
+| `productsApi.sitemapEntries()` | 3600 seconds | 86400 seconds | `products` | `/sitemap.xml` |
+
+The 24-hour interval is a fallback. Next.js refreshes expired entries when another
+request arrives; it does not schedule a refresh at midnight. Routes that consume
+`searchParams` remain dynamic, and their public data reads retain the existing cache
+relationships. Admin requests, authentication, writes and uploads do not use this policy.
+
+On-demand invalidation remains active: a successful backend `POST`, `PUT`, `PATCH` or
+`DELETE` passes through `PublicCacheInterceptor`, which sends the affected tags to
+`POST /api/revalidate` with `X-Revalidate-Secret`. The endpoint accepts only `settings`,
+`categories` and `products`, then calls `revalidateTag(tag, { expire: 0 })`. This expires
+entries immediately so the next read fetches fresh data. No path-based invalidation
+or per-product tags are used.
+
+| Backend mutation path prefix | Expired tags | Effect |
 |---|---|---|
-| Settings, categories | 5 minutes | Rarely change; appear on every page |
-| Products | 60 seconds | A price or stock change should appear promptly |
-| Sitemap | 1 hour | Read by crawlers, not people |
+| `/api/admin/settings` | `settings` | Storefront shell, contact information and public metadata |
+| `/api/admin/products` | `products`, `categories` | Listings, details, images, category counts and sitemap data, including old slugs |
+| `/api/admin/categories` | `categories`, `products` | Category lists/details, associated products and sitemap data |
+| `/api/admin/inventory`, `/api/admin/sales`, `/api/admin/purchases` | `products` | Public availability and product data; includes nested adjustment/return routes |
 
-The trade-off is explicit: a product deactivated in the admin can remain on the storefront
-for up to a minute. The alternative is that every customer view waits on the database.
+Failed writes and reads do not invalidate caches. The notification is asynchronous;
+if it fails, the backend logs the failure and cached content may remain stale until
+the fallback refresh succeeds. Keep the shared secret and tag vocabulary aligned
+between both applications. When changing this policy, verify rejected and authenticated
+invalidation against existing data, then check the affected routes and sitemap. Do not
+create or modify production business records just to test caching.
 
 ### Forms and validation
 
@@ -638,9 +668,9 @@ configured to misdirect a real enquiry.
 | `FATAL: ... is not a valid absolute URL` | The value must include the scheme, e.g. `http://localhost:3001`. |
 | Every page 500s on first load | The API is not running, or `NEXT_PUBLIC_API_URL` is wrong. |
 | The build fails fetching page data | The API is unreachable at build time — see [Production build and start](#production-build-and-start). |
-| Admin redirects to login repeatedly | The session cookie is not being sent. The two apps must be on the same registrable domain — see `../backend/README.md` → HTTP-only cookies. |
+| Admin redirects to login repeatedly | Check `NEXT_PUBLIC_BACKEND_URL`, keep `NEXT_PUBLIC_AUTH_API_URL` empty for the same-origin proxy, and verify cookies are forwarded. |
 | Admin actions fail with 403 | The CSRF cookie is missing. Reload the page; `/auth/me` re-issues it. |
-| A price you just changed still shows the old value | The public catalogue caches for 60 s, settings for 5 min. Wait, or restart the server. |
+| A price you just changed still shows the old value | Check the backend revalidation logs, `REVALIDATE_URL`, and matching `REVALIDATE_SECRET`; the 24-hour window is only the fallback when on-demand invalidation fails. |
 | A product image does not appear | The host is not allow-listed for optimisation — it should still render via the fallback. Add the host to `NEXT_PUBLIC_IMAGE_HOSTS`. |
 | Upload says image storage is not configured | Cloudinary keys are missing on the **backend**. Attach images by URL instead. |
 | `@next/swc-... is not a valid Win32 application` | Corrupt native package: `npm install --force` inside `frontend/`. |
@@ -651,15 +681,17 @@ configured to misdirect a real enquiry.
 ## Deployment
 
 1. Set `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_SITE_URL` in the host's environment (Vercel →
-   Settings → Environment Variables, or `.env.production` on a VPS).
+   Settings → Environment Variables, or `.env.production` on a VPS). Set
+   `NEXT_PUBLIC_BACKEND_URL` to the same API origin and keep `NEXT_PUBLIC_AUTH_API_URL`
+   empty for the admin proxy. Configure `REVALIDATE_SECRET` to match the backend.
 2. `npm ci && npm run build`
 3. `npm run start`
 
 Notes:
 
-- **Deploy the API and the frontend on the same registrable domain** (`api.shop.com` beside
-  `www.shop.com`). This is required, not preferred: the admin's session cookie is
-  `SameSite=Lax` and is only sent on same-site requests.
+- Browser admin requests use the **same-origin `/api/admin/*` proxy**, which forwards
+  session cookies to the backend and returns fresh cookies on the storefront origin.
+  Preserve this proxy when hosting the API on a different domain.
 - **`NEXT_PUBLIC_*` values are baked in at build time.** Changing one requires a rebuild — a
   redeploy of the same artifact will not pick it up.
 - **`NEXT_PUBLIC_SITE_URL` must be the real public origin**, because it drives canonical URLs,
